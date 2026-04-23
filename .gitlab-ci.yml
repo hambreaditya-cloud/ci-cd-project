@@ -1,0 +1,86 @@
+# GitLab CI/CD Pipeline Configuration
+# For GitLab, save this file as .gitlab-ci.yml
+
+stages:
+  - test
+  - build
+  - deploy
+
+variables:
+  DOCKER_IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA
+  TEST_IMAGE: $CI_REGISTRY_IMAGE:test-$CI_COMMIT_SHA
+
+# Test stage
+test:
+  stage: test
+  image: python:3.10
+  script:
+    - pip install -r requirements.txt
+    - pytest tests/ -v --cov=. --cov-report=xml
+  coverage: '/TOTAL.*\s+(\d+%)$/'
+  artifacts:
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+  only:
+    - main
+    - merge_requests
+
+security_scan:
+  stage: test
+  image: python:3.10
+  script:
+    - pip install bandit safety
+    - bandit -r . -f json -o bandit-report.json || true
+    - safety check --file requirements.txt || true
+  artifacts:
+    reports:
+      sast: bandit-report.json
+  only:
+    - main
+    - merge_requests
+
+# Build stage
+build_docker:
+  stage: build
+  image: docker:latest
+  services:
+    - docker:dind
+  script:
+    - docker build -t $DOCKER_IMAGE .
+    - docker tag $DOCKER_IMAGE $CI_REGISTRY_IMAGE:latest
+  only:
+    - main
+
+# Deploy to test environment
+deploy_test:
+  stage: deploy
+  image: docker:latest
+  services:
+    - docker:dind
+  script:
+    - docker build -t test-app .
+    - docker run -d -p 5000:5000 --name test-app test-app
+    - sleep 5
+    - docker exec test-app curl -f http://localhost:5000/ || exit 1
+  only:
+    - main
+  environment:
+    name: test
+
+# Deploy to production
+deploy_prod:
+  stage: deploy
+  image: docker:latest
+  services:
+    - docker:dind
+  script:
+    - docker build -t $DOCKER_IMAGE .
+    - docker tag $DOCKER_IMAGE $CI_REGISTRY_IMAGE:latest
+    # Add your production deployment commands here
+  only:
+    - main
+  when: manual
+  environment:
+    name: production
